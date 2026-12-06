@@ -1,12 +1,14 @@
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter
+from sqlalchemy.orm import Session
 
 from app.core.i18n import N_
 from app.core.plugins import BasePlugin
 from app.plugins.cdiscount.config import CLIENT_ID_KEY, CLIENT_SECRET_KEY, MARKETPLACE_KEY, SANDBOX_KEY, SELLER_ID_KEY
+from app.plugins.cdiscount import runtime
 from app.plugins.cdiscount.jobs import import_job
-from app.plugins.cdiscount.models import CdiscountSyncStateORM
+from app.plugins.cdiscount.models import CdiscountShipmentORM, CdiscountSyncStateORM
 from app.plugins.cdiscount.router import MANAGE_PERMISSION, router as cdiscount_router
 
 ADMIN_TEMPLATE = "cdiscount/templates/admin.jinja2"
@@ -21,8 +23,14 @@ class CdiscountPlugin(BasePlugin):
     description = "Import Cdiscount Marketplace orders as ZenShop orders and confirm their shipment with the tracking number."
     author = "ZenShop Team"
 
+    def __init__(self) -> None:
+        runtime.subscribe()
+
+    def on_uninstall(self, session: Session) -> None:
+        runtime.unsubscribe()
+
     def get_models(self) -> List[Any]:
-        return [CdiscountSyncStateORM]
+        return [CdiscountSyncStateORM, CdiscountShipmentORM]
 
     def get_api_router(self) -> Optional[APIRouter]:
         return cdiscount_router

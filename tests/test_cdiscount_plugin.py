@@ -307,3 +307,105 @@ def test_plugin_identity_and_job():
     p = CdiscountPlugin()
     assert (p.id, p.version, p.author) == ("cdiscount", "1.0.0", "ZenShop Team")
     assert [j.name for j in p.get_background_jobs()] == ["import-orders"]
+
+
+class _Log:
+    def __init__(self):
+        self.rows = {}
+
+    def for_order(self, order_id):
+        return self.rows.get(order_id)
+
+    def record(self, order_id, carrier, tracking_number):
+        self.rows[order_id] = (carrier, tracking_number)
+
+
+class _Channel:
+    def __init__(self):
+        self.sent = []
+
+    def confirm_shipment(self, reference, carrier, tracking_number, tracking_url=""):
+        self.sent.append((reference, carrier, tracking_number, tracking_url))
+
+
+def _handler(order, tracking):
+    from app.plugins.cdiscount.shipments import OrderShippedHandler, ShipmentConfirmer
+
+    channel, log = _Channel(), _Log()
+    confirmer = ShipmentConfirmer(channel, lambda oid: order, log)
+    return OrderShippedHandler(confirmer, lambda oid: order, log, lambda oid: tracking), channel, log
+
+
+def _cd_order(**extra):
+    from types import SimpleNamespace
+
+    base = dict(external_source="cdiscount", external_reference="CD-1")
+    base.update(extra)
+    return SimpleNamespace(**base)
+
+
+def test_shipped_order_is_confirmed_once_with_the_carrier_plugin_tracking():
+    handler, channel, log = _handler(_cd_order(), {"carrier_name": "DHL", "tracking_code": "T1", "tracking_url": "https://t/1"})
+    assert handler.handle(5) is True
+    assert channel.sent == [("CD-1", "DHL", "T1", "https://t/1")] and log.rows == {5: ("DHL", "T1")}
+    assert handler.handle(5) is False  # already confirmed: never twice
+    assert len(channel.sent) == 1
+
+
+def test_orders_not_from_cdiscount_are_ignored_and_missing_tracking_is_reported():
+    from app.core.exceptions import BusinessRuleViolationError
+
+    handler, channel, _ = _handler(_cd_order(external_source="amazon"), {"tracking_code": "T1", "carrier_name": "DHL"})
+    assert handler.handle(5) is False and channel.sent == []
+    handler, channel, _ = _handler(_cd_order(), None)
+    with pytest.raises(BusinessRuleViolationError):
+        handler.handle(5)
+    assert channel.sent == []
+
+
+def test_manual_confirmation_is_recorded_so_the_automatic_one_does_not_repeat_it():
+    handler, channel, log = _handler(_cd_order(), {"carrier_name": "DHL", "tracking_code": "T1"})
+    handler._confirmer.confirm(5, "UPS", "MANUAL", "")
+    assert log.rows == {5: ("UPS", "MANUAL")}
+    assert handler.handle(5) is False
+    assert len(channel.sent) == 1
+
+
+def test_plugin_listens_to_status_changes_and_never_raises(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from app.plugins.cdiscount import runtime
+
+    class Bus:
+        handlers = []
+
+        def subscribe(self, name, handler):
+            self.handlers.append((name, handler))
+
+        def unsubscribe(self, name, handler):
+            self.handlers.remove((name, handler))
+
+    bus = Bus()
+    runtime.subscribe(bus)
+    assert bus.handlers == [("order.status_changed", runtime.on_status_changed)]
+    runtime.unsubscribe(bus)
+    assert bus.handlers == []
+
+    handled = []
+
+    @contextmanager
+    def uow():
+        yield SimpleNamespace(session=object())
+
+    monkeypatch.setattr(runtime, "SqlAlchemyUnitOfWork", uow)
+    monkeypatch.setattr(runtime, "get_plugin_manager", lambda: SimpleNamespace(is_enabled=lambda *a, **k: True))
+    monkeypatch.setattr(runtime, "config_of", lambda session: SimpleNamespace(configured=True))
+    monkeypatch.setattr(runtime, "CdiscountClient", lambda config: object())
+    monkeypatch.setattr(runtime, "handler_for", lambda session, client: SimpleNamespace(handle=handled.append))
+    runtime.on_status_changed(order_id=3, new_status="processing")
+    assert handled == []
+    runtime.on_status_changed(order_id=3, new_status="shipped")
+    assert handled == [3]
+    monkeypatch.setattr(runtime, "handler_for", lambda session, client: SimpleNamespace(handle=lambda oid: 1 / 0))
+    runtime.on_status_changed(order_id=3, new_status="shipped")  # logged, not raised

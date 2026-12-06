@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.core.collaborators import external_order_importer_for, order_repository_for
+from app.core.collaborators import external_order_importer_for
 from app.core.exceptions import BusinessRuleViolationError, DomainValidationError, EntityNotFoundError
 from app.core.permissions import require_permission
 from app.db.session import get_db
@@ -15,6 +15,7 @@ from app.plugins.cdiscount.config import CdiscountConfig
 from app.plugins.cdiscount.errors import CdiscountAPIError, CdiscountNotConfiguredError
 from app.plugins.cdiscount.importer import OrderImportService, status_view
 from app.plugins.cdiscount.repository import CdiscountSyncStateRepository
+from app.plugins.cdiscount import runtime
 from app.plugins.cdiscount.shipments import ShipmentConfirmer
 from app.repositories.settings import SettingsRepository
 
@@ -47,7 +48,7 @@ def get_import_service(db: Session = Depends(get_db), client: CdiscountClient = 
 
 
 def get_shipment_confirmer(db: Session = Depends(get_db), client: CdiscountClient = Depends(get_cdiscount_client)) -> ShipmentConfirmer:
-    return ShipmentConfirmer(client, order_repository_for(db).get)
+    return runtime.shipment_confirmer_for(db, client)
 
 
 @router.get("/status", dependencies=[Depends(require_permission(MANAGE_PERMISSION))])

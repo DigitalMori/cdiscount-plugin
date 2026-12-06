@@ -31,7 +31,7 @@ No SOAP is used. Offer/stock push (`SubmitOfferPackage` or the REST offers endpo
 
 ## Gaps of the core port (not worked around)
 
-- **Shipment confirmation is manual.** ZenShop orders store no carrier or tracking number and the plugin API offers no hook fired when an order ships, so the plugin cannot push tracking automatically. Staff call `POST /orders/{id}/shipment` with the carrier and tracking number.
+- **Automatic shipment confirmation:** the plugin subscribes to the core's `order.status_changed` event; when a Cdiscount order becomes *shipped* it reads carrier and tracking from the carrier plugin (the core's shipment tracking hook) and confirms them to Cdiscount, once per order (table `cdiscount_shipments`). Failures are only logged, never raised into the order flow, and the call runs inside the status-change request. Without a tracking number nothing is sent: staff can send it by hand with `POST /orders/{id}/shipment` (which also records it).
 - **No stock sync.** Plugins have no port to read available stock, so quantities are not pushed to Cdiscount. Stock is still deducted when an order is imported.
 - Polling uses the plugin background job hook (`get_background_jobs`), which exists.
 
