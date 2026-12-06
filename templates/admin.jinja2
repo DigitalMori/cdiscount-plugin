@@ -1,0 +1,76 @@
+{# Cdiscount: import orders and see the last sync (backoffice page /backoffice/plugins/cdiscount/orders). #}
+<div class="space-y-5" id="cdiscountAdmin">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h1 class="text-lg font-semibold text-white flex items-center gap-2"><i class="ti ti-shopping-cart"></i> {{ _('Cdiscount orders') }}</h1>
+            <p class="text-xs text-slate-400 mt-1">{{ _('Orders are imported automatically every few minutes. You can also import them now.') }}</p>
+        </div>
+        <button type="button" id="cdImport" class="px-3 py-2 text-xs rounded-md border border-white/15 text-slate-200 hover:bg-white/5"><i class="ti ti-download"></i> {{ _('Import orders') }}</button>
+    </div>
+    <p id="cdNotice" class="text-xs text-slate-300 min-h-[1rem]" role="status"></p>
+    <dl id="cdStatus" class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs text-slate-200"></dl>
+    <ul id="cdProblems" class="text-xs text-amber-300 space-y-1"></ul>
+</div>
+<script nonce="{{ script_nonce() }}">
+    (function cdiscountAdmin() {
+        const API = '/api/v1/plugins/cdiscount';
+        const T = {
+            notConfigured: {{ _('Set the Cdiscount credentials in the plugin settings.') | tojson }},
+            never: {{ _('No import yet.') | tojson }},
+            imported: {{ _('Imported') | tojson }},
+            duplicates: {{ _('Already imported') | tojson }},
+            skipped: {{ _('Skipped') | tojson }},
+            lastRun: {{ _('Last import') | tojson }},
+            unmatched: {{ _('Unknown SKU in order {ref}: {skus}') | tojson }},
+            failed: {{ _('Order {ref} not imported: {reason}') | tojson }},
+            error: {{ _('Last error') | tojson }},
+            done: {{ _('Import finished.') | tojson }},
+            requestFailed: {{ _('Request failed.') | tojson }}
+        };
+        const status = document.getElementById('cdStatus');
+        const problems = document.getElementById('cdProblems');
+        const notice = document.getElementById('cdNotice');
+
+        async function call(path, method) {
+            const response = await fetch(API + path, { method: method || 'GET', credentials: 'same-origin' });
+            let data = {};
+            try { data = await response.json(); } catch (e) { data = {}; }
+            if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : T.requestFailed);
+            return data;
+        }
+
+        function cell(label, value) {
+            const box = document.createElement('div');
+            const dt = document.createElement('dt'); dt.className = 'text-slate-400'; dt.textContent = label;
+            const dd = document.createElement('dd'); dd.className = 'text-base font-semibold'; dd.textContent = String(value);
+            box.append(dt, dd);
+            return box;
+        }
+
+        function line(text) {
+            const li = document.createElement('li'); li.textContent = text; problems.appendChild(li);
+        }
+
+        function render(data) {
+            status.replaceChildren(); problems.replaceChildren();
+            if (!data.configured) { notice.textContent = T.notConfigured; return; }
+            if (!data.synced) { notice.textContent = T.never; return; }
+            status.append(cell(T.imported, data.imported), cell(T.duplicates, data.duplicates), cell(T.skipped, data.skipped),
+                cell(T.lastRun, new Date(data.last_run_at + 'Z').toLocaleString()));
+            Object.keys(data.unmatched || {}).forEach(function (ref) {
+                line(T.unmatched.replace('{ref}', ref).replace('{skus}', data.unmatched[ref].join(', ')));
+            });
+            Object.keys(data.failed || {}).forEach(function (ref) {
+                line(T.failed.replace('{ref}', ref).replace('{reason}', data.failed[ref]));
+            });
+            if (data.error) line(T.error + ': ' + data.error);
+        }
+
+        document.getElementById('cdImport').addEventListener('click', async function () {
+            notice.textContent = '';
+            try { render(await call('/import', 'POST')); notice.textContent = T.done; }
+            catch (e) { notice.textContent = e.message; }
+        });
+        call('/status').then(render).catch(function (e) { notice.textContent = e.message; });
+    })();
+</script>
